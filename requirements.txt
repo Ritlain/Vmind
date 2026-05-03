@@ -1,0 +1,14 @@
+langchain==0.2.14
+langchain-community==0.2.12
+langchain-openai==0.1.22
+langchain-huggingface==0.0.3
+pdfplumber==0.11.4
+sentence-transformers==3.0.1
+chromadb==0.5.5
+streamlit==1.37.1
+langchain-chroma
+pypdf==4.3.1
+flashrank
+fpdf2
+streamlit-pdf-viewer
+PyMuPDF

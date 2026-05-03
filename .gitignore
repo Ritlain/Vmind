@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+venv/
+.env
+
+# Veritabanı ve büyük veri dosyaları
+data/chroma_db/
+data/static/
+data/uploads/
+
+# Kullanıcı yüklemeleri
+uploads/
+
+# Hassas bilgiler
+google_credentials.json
+
+# Geçici dosyalar
+*.tmp
+_tmp_*
+
+# IDE
+.vscode/
+.idea/
+.kiro/
