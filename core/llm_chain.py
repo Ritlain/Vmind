@@ -6,9 +6,38 @@ from langchain_openai import ChatOpenAI
 from langchain_core.documents import Document
 from flashrank import Ranker, RerankRequest
 import streamlit as st
-import os, fitz, base64
+import os, fitz, base64, hashlib
 from vector_store import get_vector_store
 from system_prompts import get_persona_prompt, get_map_prompt, get_reduce_prompt
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  ÖZET ÖNBELLEK (SUMMARY CACHE) YARDIMCI FONKSİYONU
+# ══════════════════════════════════════════════════════════════════════════════
+
+BASE_PROJECT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+SUMMARIES_DIR = os.path.join(BASE_PROJECT_DIR, "data", "summaries")
+
+def get_summary_cache_path(source_filter: str) -> str:
+    """PDF adına göre tekil bir önbellek dosyası yolu döndürür."""
+    safe_name = hashlib.md5(source_filter.encode()).hexdigest()[:12]
+    os.makedirs(SUMMARIES_DIR, exist_ok=True)
+    return os.path.join(SUMMARIES_DIR, f"{safe_name}_ozet.md")
+
+def read_summary_cache(source_filter: str):
+    """Özet önbelleği varsa içeriğini döndürür, yoksa None döner."""
+    path = get_summary_cache_path(source_filter)
+    if os.path.exists(path):
+        print(f"[CACHE] ⚡ Önbellekten okunuyor: {path}")
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read()
+    return None
+
+def write_summary_cache(source_filter: str, summary: str):
+    """Üretilen özeti önbelleğe yazar."""
+    path = get_summary_cache_path(source_filter)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(summary)
+    print(f"[CACHE] 💾 Özet önbelleğe yazıldı: {path}")
 
 # FlashRank reranker — Modeli bir kez yükle
 _reranker = Ranker()
@@ -47,6 +76,12 @@ def run_map_reduce_summary(source_filter: str = None, pages_per_group: int = 10)
     from langchain_chroma import Chroma
     from vector_store import get_embeddings_direct, CHROMA_PATH
     from system_prompts import get_map_messages, get_reduce_messages
+
+    # ── 0. ÖNCE ÖNBELLEĞE BAK — varsa anında döndür ──
+    cache_key = source_filter if source_filter else "__all__"
+    cached = read_summary_cache(cache_key)
+    if cached:
+        return cached  # LLM çağrılmaz, anında döner!
 
     # ── 1. Fresh Chroma store — cached get_vector_store() bypass ──
     try:
@@ -167,6 +202,9 @@ def run_map_reduce_summary(source_filter: str = None, pages_per_group: int = 10)
             print(f"[REDUCE ERROR] {e}")
         
         status.update(label=f"✅ Özet tamamlandı! ({total_pages} sayfa işlendi)", state="complete")
+
+    # ── ÖNBELLEĞE YAZ — bir daha sorulursa anında gelecek ──
+    write_summary_cache(cache_key, final_summary)
 
     return final_summary
 

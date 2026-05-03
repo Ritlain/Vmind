@@ -1158,16 +1158,70 @@ if st.session_state.stage == "CHAT_STAGE":
             try:
                 vision_active = st.session_state.get("vision_enabled", False)
 
-                # ── Özet Tespiti — Map-Reduce yönlendirmesi ──
+                # ── YOL 1: SOHBET DEVAMI (History Bypass) — ChromaDB'ye gitme ──
+                HISTORY_KEYWORDS = [
+                    "bunu", "onu", "bunu aç", "daha detaylı", "önceki", "az önce",
+                    "yukarıdaki", "söylediğin", "bahsettiğin", "kısalt", "tekrar anlat",
+                    "ingilizceye çevir", "türkçeye çevir", "maddelere ayır", "daha kısa",
+                    "devam et", "ne demek istiyorsun", "açıkla", "yeniden yaz",
+                    # Sohbet ve konuşma tabanlı ifadeler
+                    "bu konuşma", "bu sohbet", "şuana kadar", "konuştuk", "söyledin",
+                    "neler yapmalı", "ne yapmalı", "ne önerirsin", "söyle bana",
+                    "hakkında ne", "bunun hakkında", "bu konuda", "peki",
+                    "önerir misin", "tavsiye", "ne düşünüyorsun", "fikrin ne"
+                ]
+                # En az 1 onceki asistan cevabı var mı?
+                has_prev_answer = any(m.get("role") == "assistant" and m.get("content") for m in curr_msgs[:-1])
+                # Soru bir PDF adına (kaynak adına) açıkça atıfta bulunuyor mu?
+                all_sources_lower = [s.lower().replace(".pdf", "") for s in get_all_sources()]
+                has_pdf_reference = any(src in prompt.lower() for src in all_sources_lower if len(src) > 3)
+                is_history_followup = (
+                    has_prev_answer and
+                    not has_pdf_reference and  # PDF adı geçmiyorsa sohbet devamı say
+                    len(prompt.split()) <= 15 and
+                    any(kw in prompt.lower() for kw in HISTORY_KEYWORDS)
+                )
+
+                # ── YOL 2: ÖZET TESPİTİ — Map-Reduce yönlendirmesi ──
+                # Not: "genel", "anlat" gibi geniş kelimeler kaldırıldı — yanlış tetiklemeye yol açıyordu
                 SUMMARY_KEYWORDS = [
-                    "özet", "özetle", "özetler misin", "anlat", "ne anlatıyor",
-                    "tamamını", "tümünü", "genel", "tüm kitabı", "tüm belgeyi",
-                    "summary", "summarize", "tüm pdf", "her bölümü", "bölüm bölüm"
+                    "özet", "özetle", "özetler misin", "ne anlatıyor",
+                    "tamamını özetle", "tümünü özetle", "tüm kitabı", "tüm belgeyi",
+                    "summary", "summarize", "tüm pdf", "her bölümü", "bölüm bölüm",
+                    "detaylı özetle", "kapsamlı özet"
                 ]
                 is_summary_request = any(kw in prompt.lower() for kw in SUMMARY_KEYWORDS)
 
-                if is_summary_request:
-                    # ── MAP-REDUCE ÖZET MOD ──
+
+                if is_history_followup:
+                    # ── YOL 1: SOHBET HAFIZASINDAN YANITLA — ChromaDB'ye gitme ──
+                    from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+                    from langchain_core.output_parsers import StrOutputParser
+                    from llm_chain import get_llm
+
+                    history_llm = get_llm()
+                    history_prompt = ChatPromptTemplate.from_messages([
+                        ("system", """Sen yardımcı bir akademik asistansın. Kullanıcı sana daha önce verdiğin yanıt hakkında bir takip sorusu soruyor.
+                        Sohbet geçmişine dayanarak cevap ver. PDF veya veritabanına gitme, sadece mevcut bilgini kullan.
+                        Türkçe yanıt ver."""),
+                        MessagesPlaceholder("chat_history"),
+                        ("human", "{input}"),
+                    ])
+                    history_chain = history_prompt | history_llm | StrOutputParser()
+
+                    streamed_text = ""
+                    placeholder = st.empty()
+                    for chunk in history_chain.stream({"input": prompt, "chat_history": chat_history}):
+                        streamed_text += chunk
+                        placeholder.markdown(streamed_text + "▌")
+                    placeholder.markdown(streamed_text)
+
+                    st.caption("🧠 Sohbet hafızasından yanıtlandı · Vektör arama kullanılmadı")
+                    responses_dict[selected_persona] = streamed_text
+                    assistant_msg["content"] = responses_dict
+
+                elif is_summary_request:
+                    # ── YOL 2: MAP-REDUCE ÖZET MOD ──
                     from llm_chain import run_map_reduce_summary
                     all_sources = get_all_sources()
 
@@ -1178,15 +1232,11 @@ if st.session_state.stage == "CHAT_STAGE":
                         source_filter = pdf_sel
 
                     # 2. Yoksa mesaj metninden PDF adını otomatik çıkar
-                    #    Örnek: "neuralnetworks pdfini özetle" → NeuralNetworks_MLP_BP_FP.pdf
                     if source_filter is None and all_sources:
                         prompt_lower = prompt.lower()
-                        # Tam eşleşme dene (extension olmadan)
                         for src in all_sources:
                             src_stem = src.replace(".pdf", "").replace(".PDF", "").lower()
-                            # Stem'in tüm kelimelerini veya herhangi birini mesajda ara
                             src_words = [w for w in re.split(r'[_\-\s]+', src_stem) if len(w) > 2]
-                            # Eğer src_stem'in başlangıcı veya tamamı mesajda geçiyorsa eşleştir
                             if src_stem in prompt_lower or any(w in prompt_lower for w in src_words if len(w) > 3):
                                 source_filter = src
                                 break
@@ -1194,6 +1244,19 @@ if st.session_state.stage == "CHAT_STAGE":
                     final_summary = run_map_reduce_summary(source_filter=source_filter)
                     
                     st.markdown(final_summary)
+
+                    # Rozet: Cache'den mi geldi yoksa yeni mi üretildi?
+                    from llm_chain import get_summary_cache_path
+                    cache_key = source_filter if source_filter else "__all__"
+                    cache_path = get_summary_cache_path(cache_key)
+                    import time as _time
+                    just_written = (os.path.exists(cache_path) and
+                                   (_time.time() - os.path.getmtime(cache_path)) < 5)
+                    if just_written:
+                        st.caption("⚡ Bu özet az önce üretildi ve önbelleğe kaydedildi. Bir sonraki soruda anında gelecek!")
+                    else:
+                        st.caption("⚡ Önbellekten okundu · LLM çağrılmadı")
+
                     responses_dict[selected_persona] = final_summary
                     assistant_msg["content"] = responses_dict
 
@@ -1208,8 +1271,9 @@ if st.session_state.stage == "CHAT_STAGE":
                             st.caption(f"PDF hatası: {e}")
 
                 else:
-                    # ── NORMAL QA / STREAMING MOD ──
+                    # ── YOL 3: NORMAL QA / STREAMING (Derin Vektör Arama) ──
                     chain = get_qa_chain(persona_name=selected_persona, vision_enabled=vision_active)
+
 
                     stop_box = st.empty()
                     with stop_box:
@@ -1252,6 +1316,7 @@ if st.session_state.stage == "CHAT_STAGE":
 
                     placeholder.markdown(streamed_text)
                     stop_box.empty()
+                    st.caption("🔍 PDF veritabanında derin arama yapıldı · Vektör + Rerank")
                     responses_dict[selected_persona] = streamed_text
                     assistant_msg["content"] = responses_dict
 
